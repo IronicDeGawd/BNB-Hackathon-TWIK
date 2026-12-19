@@ -4,7 +4,12 @@ Per cycle: ONE batched query for the whole watchlist (an `($A OR $B ...)` cashta
 count tweets mentioning each token, and compute velocity = mentions(now) / 24h baseline
 (read from memory). A hard daily-budget guard degrades gracefully.
 
-Wrapper: twitterapi.io — GET /twitter/tweet/advanced_search, header `X-API-Key`,
+Set TWITTER_SIGNAL_PROVIDER=blipbird and BLIPBIRD_API_KEY for paid search.
+One returned page is billed per successful nonempty search, by post count.
+TWITTER_DAILY_BUDGET limits calls, not dollars. Unset both to restore the
+legacy TWITTER_API_KEY path.
+
+GET /twitter/tweet/advanced_search, header `X-API-Key`,
 params `query` + `queryType=Latest` (see research/twitter-wrapper.md).
 
 Output per token: TwitterSignal(symbol, mentions, velocity, sentiment).
@@ -92,24 +97,38 @@ def _neutral(watchlist) -> dict[str, TwitterSignal]:
     return {s: TwitterSignal(s, 0, NEUTRAL_VELOCITY) for s in watchlist}
 
 
-def _fetch(query: str) -> list[str]:
-    r = requests.get(ENDPOINT, params={"query": query, "queryType": "Latest"},
-                     headers={"X-API-Key": os.getenv("TWITTER_API_KEY", "")}, timeout=TIMEOUT)
+def _search_config() -> tuple[str, str]:
+    provider = os.getenv("TWITTER_SIGNAL_PROVIDER", "twitterapi").strip().lower()
+    if provider == "blipbird":
+        return ("https://api.blipbird.com/twitter/tweet/advanced_search",
+                os.getenv("BLIPBIRD_API_KEY", "").strip())
+    if provider == "twitterapi":
+        return ENDPOINT, os.getenv("TWITTER_API_KEY", "").strip()
+    return "", ""
+
+
+def _fetch(query: str, endpoint: str, key: str) -> list[str]:
+    r = requests.get(endpoint, params={"query": query, "queryType": "Latest"},
+                     headers={"X-API-Key": key}, timeout=TIMEOUT, allow_redirects=False)
     r.raise_for_status()
-    return [t.get("text", "") for t in r.json().get("tweets", [])]
+    payload = r.json()
+    if payload.get("status") == "error" or not isinstance(payload.get("tweets"), list):
+        raise ValueError("Invalid twitter search response")
+    return [t.get("text", "") for t in payload["tweets"]]
 
 
 def collect(watchlist: list[str], mem=None) -> dict[str, TwitterSignal]:
     """Batched mention pull + velocity for the watchlist. Never raises into the loop."""
-    if not os.getenv("TWITTER_API_KEY"):
-        log.warning("no TWITTER_API_KEY — twitter signal neutral")
+    endpoint, key = _search_config()
+    if not key:
+        log.warning("no key for selected twitter provider — twitter signal neutral")
         return _neutral(watchlist)
     if not _bump_budget():
         log.warning("twitter daily budget (%d) reached — neutral this cycle",
                     settings.TWITTER_DAILY_BUDGET)
         return _neutral(watchlist)
     try:
-        texts = _fetch(build_query(watchlist))
+        texts = _fetch(build_query(watchlist), endpoint, key)
     except Exception as e:
         log.warning("twitter fetch failed: %s — neutral", e)
         return _neutral(watchlist)
