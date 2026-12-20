@@ -5,7 +5,8 @@ count tweets mentioning each token, and compute velocity = mentions(now) / 24h b
 (read from memory). A hard daily-budget guard degrades gracefully.
 
 Set TWITTER_SIGNAL_PROVIDER=blipbird and BLIPBIRD_API_KEY for paid search.
-One returned page is billed per successful nonempty search, by post count.
+A successful Blipbird search costs $0.30 per 1,000 posts with a $0.00030
+minimum per page, even when the watchlist has zero mentions.
 TWITTER_DAILY_BUDGET limits calls, not dollars. Unset both to restore the
 legacy TWITTER_API_KEY path.
 
